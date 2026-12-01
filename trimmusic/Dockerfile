@@ -123,7 +123,7 @@ RUN sed -i 's/^Components: main$/Components: main contrib non-free non-free-firm
       libxdmcp6 libxext6 libxml2 libxrender1 libzvbi0 libstdc++6 libdrm2 \
       ocl-icd-libopencl1 \
       libva2 libva-drm2 vainfo \
-      libzmq5 \
+      libzmq5 libsoxr0 \
       fonts-dejavu-core fonts-wqy-microhei fontconfig tzdata ca-certificates \
       curl sqlite3 \
  && if [ "${TARGETARCH}" = "amd64" ]; then \
@@ -190,18 +190,23 @@ RUN chmod +x /usr/trim/trimmusic /usr/trim/seed-admin.sh
 RUN printf '%s\n' /usr/trim/lib /usr/trim/lib/mediasrv/lib > /etc/ld.so.conf.d/fnos.conf \
  && ldconfig
 
-# 自检：mediasrv / ffmpeg / 硬件加速驱动依赖必须齐全 + 口令哈希可用，否则构建失败
-# 逐项检查而不是串起来，缺什么直接打出来（arm64 的 /usr/trim 内容与 x86 不同）
-RUN set -eux; \
+# 自检：mediasrv / ffmpeg / 硬件加速驱动依赖必须齐全 + 口令哈希可用，否则构建失败。
+# 一次性汇总所有缺失项再失败——上游升级常常一次多带几个新 so，
+# 逐个报错会让每次构建只能发现一个，得反复重跑。
+RUN set -eu; \
+    miss=""; \
     for b in /usr/trim/bin/mediasrv /usr/trim/lib/mediasrv/ffmpeg; do \
-        if [ ! -e "$b" ]; then echo "缺少文件: $b"; ls -la "$(dirname "$b")" || true; exit 1; fi; \
-        if [ ! -x "$b" ]; then echo "不可执行: $b"; ls -la "$b"; exit 1; fi; \
-        ldd "$b" | grep -q 'not found' && { echo "缺失依赖: $b"; ldd "$b" | grep 'not found'; exit 1; } || true; \
+        if [ ! -e "$b" ]; then miss="$miss\n缺少文件: $b"; continue; fi; \
+        if [ ! -x "$b" ]; then miss="$miss\n不可执行: $b"; continue; fi; \
+        m=$(ldd "$b" 2>&1 | grep 'not found' || true); \
+        [ -n "$m" ] && miss="$miss\n缺失依赖: $b\n$m"; \
     done; \
-    for d in /usr/trim/lib/mediasrv/lib/dri/*.so /usr/trim/lib/mediasrv/lib/libvulkan_*.so; do \
+    for d in /usr/trim/lib/mediasrv/lib/dri/*.so /usr/trim/lib/mediasrv/lib/libvulkan_*.so /usr/trim/lib/mediasrv/lib/*.so*; do \
         [ -e "$d" ] || continue; \
-        ldd "$d" | grep -q 'not found' && { echo "缺失依赖: $d"; ldd "$d" | grep 'not found'; exit 1; } || true; \
+        m=$(ldd "$d" 2>&1 | grep 'not found' || true); \
+        [ -n "$m" ] && miss="$miss\n缺失依赖: $d\n$m"; \
     done; \
+    if [ -n "$miss" ]; then printf '%b\n' "$miss"; exit 1; fi; \
     /usr/trim/trimmusic mkpasswd --password 123456 | grep -q '^\$2a\$12\$'; \
     echo "自检通过"
 
