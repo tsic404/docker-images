@@ -80,6 +80,10 @@ jobs:
         platforms: ${{steps.platforms.outputs.platforms}}
         provenance: false
         push: true
+        # 应用中心签名凭据只在构建时以 secret 形式挂进这一层，不落进镜像。
+        secrets: |
+          fnos_apikey=${{ secrets.FNOS_APIKEY }}
+          fnos_secret=${{ secrets.FNOS_SECRET }}
         tags: |
           ghcr.io/tsic404/${{ steps.string.outputs.lowercase }}:latest,ghcr.io/tsic404/${{ steps.string.outputs.lowercase }}:${{ steps.version.outputs.current_version }}
 

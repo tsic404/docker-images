@@ -49,7 +49,10 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && pip install --no-cache-dir cryptography
 COPY build/appcenter.py /src/appcenter.py
-RUN python /src/appcenter.py --app-name trim.music --app-id 333 --bin trim-music \
+# 应用中心接口要 authx 签名；凭据以 BuildKit secret 挂进这一步，不写进层。
+RUN --mount=type=secret,id=fnos_apikey,env=FNOS_APIKEY \
+    --mount=type=secret,id=fnos_secret,env=FNOS_SECRET \
+    python /src/appcenter.py --app-name trim.music --app-id 333 --bin trim-music \
         --version "${VERSION}" --arch "${TARGETARCH}" -o /app \
  && ls -la /app/payload | head
 

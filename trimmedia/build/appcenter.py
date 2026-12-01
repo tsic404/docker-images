@@ -22,8 +22,10 @@ import argparse
 import hashlib
 import json
 import os
+import secrets as _secrets
 import sys
 import tarfile
+import time
 import urllib.request
 
 API = "https://aps.fnnas.com/api/v1"
@@ -33,29 +35,54 @@ DEFAULT_OS_VERSION = os.environ.get("TRIM_OS_VERSION", "1.2.0701")
 DEFAULT_MACHINE_ID = os.environ.get("TRIM_MACHINE_ID", "0" * 40)
 
 
+# 应用中心要求 authx 签名；缺签名只会得到 {"code":5000,"msg":"invalid sign"}。
+# 凭据不进仓库：构建时由 BuildKit secret 注入环境变量。
+APPCLOUD_API_KEY = os.environ.get("FNOS_APIKEY", "")
+APPCLOUD_SIGN_SECRET = os.environ.get("FNOS_SECRET", "")
+
+
+def _sign(path, body):
+    if not APPCLOUD_API_KEY or not APPCLOUD_SIGN_SECRET:
+        raise SystemExit(
+            "缺少 FNOS_APIKEY / FNOS_SECRET；应用中心接口需要 authx 签名"
+        )
+    nonce = str(100000 + _secrets.randbelow(900000))
+    timestamp = str(int(time.time() * 1000))
+    content = hashlib.md5(body).hexdigest()
+    material = "_".join(
+        (APPCLOUD_SIGN_SECRET, path, nonce, timestamp, content, APPCLOUD_API_KEY)
+    )
+    sign = hashlib.md5(material.encode()).hexdigest()
+    return "nonce=%s&timestamp=%s&sign=%s" % (nonce, timestamp, sign)
+
+
 def platform_of(arch):
     return {"amd64": "x86", "x86_64": "x86", "x86": "x86",
             "arm64": "arm", "aarch64": "arm", "arm": "arm"}.get(arch)
 
 
 def cloud_post(path, body, platform, timeout=60):
+    # 签名内容必须与真正发出去的字节一致，所以先序列化一次再复用。
+    payload = json.dumps(body).encode()
     req = urllib.request.Request(
         API + path,
-        data=json.dumps(body).encode(),
+        data=payload,
         headers={
+            "Accept": "application/json",
             "Content-Type": "application/json",
             "trim-machine-id": DEFAULT_MACHINE_ID,
             "trim-os-version": DEFAULT_OS_VERSION,
             "trim-platform": platform,
-            "trim-timestamp": str(int(__import__("time").time() * 1000)),
+            "trim-timestamp": str(int(time.time() * 1000)),
+            "authx": _sign("/api/v1" + path, payload),
         },
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        payload = json.loads(resp.read().decode())
-    if payload.get("code") != 0:
-        raise SystemExit("云端接口 %s 失败：code=%s msg=%s" % (path, payload.get("code"), payload.get("msg")))
-    return payload.get("data")
+        result = json.loads(resp.read().decode())
+    if result.get("code") != 0:
+        raise SystemExit("云端接口 %s 失败：code=%s msg=%s" % (path, result.get("code"), result.get("msg")))
+    return result.get("data")
 
 
 def resolve(app_name, version, platform):

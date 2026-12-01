@@ -42,7 +42,10 @@ RUN apt-get update \
  && pip install --no-cache-dir cryptography
 COPY build/appcenter.py /src/appcenter.py
 COPY build/patch-ui.py /src/patch-ui.py
-RUN python /src/appcenter.py --version "${VERSION}" --arch "${TARGETARCH}" -o /app \
+# 应用中心接口要 authx 签名；凭据以 BuildKit secret 挂进这一步，不写进层。
+RUN --mount=type=secret,id=fnos_apikey,env=FNOS_APIKEY \
+    --mount=type=secret,id=fnos_secret,env=FNOS_SECRET \
+    python /src/appcenter.py --version "${VERSION}" --arch "${TARGETARCH}" -o /app \
  && ls -la /app/payload | head
 
 # 隐藏登录页的「使用 NAS 登录」按钮：独立部署没有 NAS 可登，留着只会点出「服务异常」。
