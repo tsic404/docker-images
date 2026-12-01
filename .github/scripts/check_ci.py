@@ -206,8 +206,33 @@ def collect(gh: GitHub, repo: str, projects: list[str], lookback: int, with_logs
                 job = jobs_by_run[entry["latest"]["run_id"]].get(name) or {}
                 if job.get("id"):
                     entry["excerpt"] = job_log_excerpt(gh, repo, job["id"])
+            entry["fix_commit"] = commit_since(gh, repo, f"{name}/", entry["latest"])
         result["projects"][name] = entry
     return result
+
+
+def commit_since(gh: GitHub, repo: str, path: str, after: dict) -> dict | None:
+    """失败之后该目录有没有新提交——有就说明修了但还没被定时构建验证。
+
+    周检每周才跑一次，失败运行往往比修复提交更早；不标出来的话，报告会一直
+    复述已经修过的问题，读的人也就不会再去关它。
+    """
+    created = after.get("created_at")
+    if not created:
+        return None
+    payload = github_get(
+        gh,
+        f"/repos/{repo}/commits?path={path}&since={created}&per_page=1",
+    )
+    commits = payload if isinstance(payload, list) else []
+    if not commits:
+        return None
+    commit = commits[0]
+    return {
+        "sha": (commit.get("sha") or "")[:7],
+        "date": (commit.get("commit", {}).get("committer", {}) or {}).get("date"),
+        "message": (commit.get("commit", {}).get("message") or "").splitlines()[0],
+    }
 
 
 def collect_workflows(
@@ -393,6 +418,12 @@ def render(result: dict, today: str) -> str:
                 lines.append(f"- 作业：{latest['url']}")
             for line in entry.get("excerpt") or []:
                 lines.append(f"- 日志：`{line}`")
+            fix = entry.get("fix_commit")
+            if fix:
+                lines.append(
+                    f"- 该目录在失败后有提交 `{fix['sha']}`（{fix['message']}），"
+                    "改动要到下一轮定时构建才会被验证；如已手动强制重建成功，可直接关闭本项。"
+                )
 
     missing = [k for k, v in result["projects"].items() if v["status"] == "not-scheduled"]
     if missing:

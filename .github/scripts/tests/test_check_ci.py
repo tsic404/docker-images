@@ -23,13 +23,16 @@ def iso(days_ago: float) -> str:
 class FakeGitHub:
     token = None
 
-    def __init__(self, runs, jobs):
+    def __init__(self, runs, jobs, commits=None):
         self.runs = runs
         self.jobs = jobs
+        self.commits = commits or {}
 
     def json(self, path):
         if "workflows" in path:
             return {"workflow_runs": self.runs}
+        if "/commits?" in path:
+            return self.commits.get(path.split("path=")[1].split("&")[0], [])
         run_id = int(path.split("/runs/")[1].split("/")[0])
         return {"jobs": self.jobs.get(run_id, [])}
 
@@ -46,8 +49,8 @@ def job(name, conclusion, steps=None, job_id=1):
 
 
 class CollectTests(unittest.TestCase):
-    def collect(self, runs, jobs, projects=None, with_logs=False):
-        gh = FakeGitHub(runs, jobs)
+    def collect(self, runs, jobs, projects=None, with_logs=False, commits=None):
+        gh = FakeGitHub(runs, jobs, commits)
         return check_ci.collect(gh, "a/b", projects or ["alpha"], 3, with_logs)
 
     def test_pass_is_ok(self):
@@ -108,6 +111,27 @@ class CollectTests(unittest.TestCase):
         text = check_ci.render(result, "2026-12-01")
         self.assertIn("**alpha** — ❌ 连续 1 轮失败", text)
         self.assertIn("detect version", text)
+
+    def test_commit_after_failure_is_flagged(self):
+        runs = [{"id": 1, "event": "schedule", "created_at": iso(3), "conclusion": "failure", "html_url": "u"}]
+        commits = {
+            "alpha/": [
+                {
+                    "sha": "abcdef1234567890",
+                    "commit": {
+                        "message": "fix(alpha): 补依赖\n\n正文",
+                        "committer": {"date": iso(1)},
+                    },
+                }
+            ]
+        }
+        result = self.collect(
+            runs, {1: [job("alpha", "failure", ["Publish to Registry"])]}, commits=commits
+        )
+        entry = result["projects"]["alpha"]
+        self.assertEqual(entry["fix_commit"]["sha"], "abcdef1")
+        text = check_ci.render(result, "2026-12-01")
+        self.assertIn("失败后有提交", text)
 
 
 class LogExcerptTests(unittest.TestCase):
