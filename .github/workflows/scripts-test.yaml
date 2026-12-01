@@ -1,0 +1,35 @@
+name: scripts test
+
+on:
+  push:
+    paths:
+    - '.github/scripts/**'
+    - '.github/workflows/scripts-test.yaml'
+  pull_request:
+    paths:
+    - '.github/scripts/**'
+    - '.github/workflows/scripts-test.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unittest:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: run unit tests
+      run: python3 -m unittest discover -s .github/scripts/tests -v
+
+    # 目录发现一旦退化成空集合，矩阵会静默变空、周检会报“全部正常”。
+    - name: project discovery is not empty
+      run: |
+        count=$(find . -mindepth 2 -maxdepth 2 -name Dockerfile | wc -l)
+        echo "discovered ${count} image directories"
+        test "$count" -gt 0

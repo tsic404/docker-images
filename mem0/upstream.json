@@ -1,0 +1,5 @@
+{
+  "repo": "mem0ai/mem0",
+  "branch": "main",
+  "dockerfile": "server/Dockerfile"
+}

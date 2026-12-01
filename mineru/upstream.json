@@ -1,0 +1,5 @@
+{
+  "repo": "opendatalab/MinerU",
+  "branch": "master",
+  "dockerfile": "docker/global/Dockerfile"
+}

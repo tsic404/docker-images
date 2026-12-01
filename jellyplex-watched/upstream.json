@@ -1,0 +1,6 @@
+{
+  "repo": "tsic404/JellyPlex-Watched",
+  "branch": "main",
+  "dockerfile": null,
+  "note": "fork 仓不提供 Dockerfile；上游原仓 luigi311/JellyPlex-Watched 的 Dockerfile.alpine / Dockerfile.slim 只作参考"
+}

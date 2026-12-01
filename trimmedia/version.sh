@@ -18,29 +18,16 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../.functions/utils.sh"
+# 应用中心要求 authx 签名，签名细节统一放在 .functions/fnos.sh
+source "${SCRIPT_DIR}/../.functions/fnos.sh"
 
 LAST_VERSION=0.9.8-1
 APP_NAME="trim.media"
-API="https://aps.fnnas.com/api/v1"
-OS_VERSION="${TRIM_OS_VERSION:-1.2.0701}"
-MACHINE_ID="${TRIM_MACHINE_ID:-0000000000000000000000000000000000000000}"
-
-# 云端接口请求头即鉴权
-cloud_post() {
-    local path="$1" body="$2" platform="$3"
-    curl -fsS -X POST "${API}${path}" \
-        -H 'Content-Type: application/json' \
-        -H "trim-machine-id: ${MACHINE_ID}" \
-        -H "trim-os-version: ${OS_VERSION}" \
-        -H "trim-platform: ${platform}" \
-        -H "trim-timestamp: $(( $(date +%s) * 1000 ))" \
-        -d "${body}"
-}
 
 # 取某平台可见的 trim.media 版本；失败时输出空串
 query_app_version() {
     local platform="$1" resp
-    resp=$(cloud_post "/app/list" '{}' "$platform") || return 1
+    resp=$(fnos_post "/app/list" "$platform") || return 1
     echo "$resp" | jq -r --arg n "$APP_NAME" \
         '.data.list[] | select(.appName == $n) | .lastVersion' | head -1
 }

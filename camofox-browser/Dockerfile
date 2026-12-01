@@ -114,13 +114,20 @@ WORKDIR /app
 COPY --from=builder /workspace/camofox-browser/package.json ./
 COPY --from=builder /workspace/camofox-browser/package-lock.json ./
 COPY --from=builder /workspace/camofox-browser/scripts/ ./scripts/
+# v1.19.0 的 postinstall 脚本从 scripts/postinstall.js 挪到了仓库根的
+# postinstall.js（package.json 里是 "postinstall": "node postinstall.js"），
+# 它 import 的下载器在 lib/camoufox-download.js。两者都不在 scripts/ 下，
+# 只拷 scripts/ 时 npm ci 会以 Cannot find module '/app/postinstall.js' 失败。
+# 浏览器二进制由 builder 阶段预置，postinstall 不需要再下载，所以显式跳过。
+COPY --from=builder /workspace/camofox-browser/postinstall.js ./
+COPY --from=builder /workspace/camofox-browser/lib/camoufox-download.js ./lib/
 # better-sqlite3 has no prebuild for this node:22-trixie-slim combination, so npm ci
 # falls back to node-gyp rebuild, which fails with "not found: make". Install a
 # toolchain for the build and purge it in the same layer so it does not land in
 # the image.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential python3 \
-    && npm ci --omit=dev \
+    && CAMOFOX_SKIP_DOWNLOAD=1 npm ci --omit=dev \
     && apt-get purge -y --auto-remove build-essential \
     && rm -rf /var/lib/apt/lists/*
 

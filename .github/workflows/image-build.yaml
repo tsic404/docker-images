@@ -19,24 +19,24 @@ jobs:
       id-token: write
     steps:
     - name: init
-      uses: actions/checkout@v3
+      uses: actions/checkout@v4
       with:
         fetch-depth: 1
     - name: Set up QEMU
-      uses: docker/setup-qemu-action@v2
+      uses: docker/setup-qemu-action@v4
 
     - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@v2
+      uses: docker/setup-buildx-action@v4
 
     - name: Login to Docker Hub
-      uses: docker/login-action@v2
+      uses: docker/login-action@v4
       with:
         registry: ghcr.io
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
 
     - id: string
-      uses: ASzc/change-string-case-action@v5
+      uses: ASzc/change-string-case-action@v8
       with:
         string: ${{ inputs.DOCKER_IMAGE }}
 
@@ -44,6 +44,10 @@ jobs:
       id: version
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # 飞牛应用中心按 authx 签名校验；没有签名只会返回 invalid sign，
+        # 表现为“查不到版本”，所以凭据缺失要在这里直接显性失败。
+        FNOS_APIKEY: ${{ secrets.FNOS_APIKEY }}
+        FNOS_SECRET: ${{ secrets.FNOS_SECRET }}
       run: |
         bash "${{ inputs.DOCKER_IMAGE }}/version.sh" >> $GITHUB_OUTPUT
 
@@ -69,7 +73,7 @@ jobs:
 
     - name: Publish to Registry
       if: steps.check.outputs.should_build == 'true'
-      uses: docker/build-push-action@v6
+      uses: docker/build-push-action@v7
       with:
         build-args: VERSION=${{ steps.version.outputs.current_version }}
         context: ${{ inputs.DOCKER_IMAGE }}

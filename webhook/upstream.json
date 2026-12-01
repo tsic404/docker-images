@@ -1,0 +1,6 @@
+{
+  "repo": "adnanh/webhook",
+  "branch": "master",
+  "dockerfile": null,
+  "note": "上游不提供 Dockerfile，镜像直接在 fetcher 阶段下载 release 包"
+}

@@ -1,0 +1,5 @@
+{
+  "repo": null,
+  "dockerfile": null,
+  "note": "应用本体取自飞牛应用中心接口，无上游 Dockerfile；版本由 version.sh 负责"
+}

@@ -12,13 +12,16 @@ jobs:
 
     steps:
     - name: fetch repo
-      uses: actions/checkout@v3
+      uses: actions/checkout@v4
       with:
         fetch-depth: 1
     - name: get all repo
       id: list
       run: |
-        echo "images=`ls -l | grep ^d | awk '{print $NF}' | jq  --raw-input .  | jq -c --slurp . `" >> $GITHUB_OUTPUT
+        # 镜像 = 含 Dockerfile 的一级目录。只按目录枚举会把 .github、文档目录
+        # 之类也排进矩阵，然后因为找不到 Dockerfile 而整轮变红。
+        echo "images=$(find . -mindepth 2 -maxdepth 2 -name Dockerfile -printf '%h\n' \
+          | sed 's|^\./||' | sort | jq -R . | jq -c -s .)" >> $GITHUB_OUTPUT
 
   build:
     permissions:

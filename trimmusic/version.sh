@@ -9,27 +9,16 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../.functions/utils.sh"
+# 应用中心要求 authx 签名，签名细节统一放在 .functions/fnos.sh
+source "${SCRIPT_DIR}/../.functions/fnos.sh"
 
 LAST_VERSION=1.0.10
 APP_ID=333
 APP_NAME="trim.music"
-API="https://aps.fnnas.com/api/v1"
-OS_VERSION="${TRIM_OS_VERSION:-1.2.0701}"
-MACHINE_ID="${TRIM_MACHINE_ID:-0000000000000000000000000000000000000000}"
-
-cloud_post() {
-    curl -fsS -X POST "${API}${1}" \
-        -H 'Content-Type: application/json' \
-        -H "trim-machine-id: ${MACHINE_ID}" \
-        -H "trim-os-version: ${OS_VERSION}" \
-        -H "trim-platform: ${2}" \
-        -H "trim-timestamp: $(( $(date +%s) * 1000 ))" \
-        -d "${3}"
-}
 
 query_app_version() {
     local platform="$1" resp
-    resp=$(cloud_post "/app/list" "$platform" '{}') || return 1
+    resp=$(fnos_post "/app/list" "$platform") || return 1
     echo "$resp" | jq -r --arg n "$APP_NAME" --argjson id "$APP_ID" \
         '.data.list[] | select(.appId == $id or .appName == $n) | .lastVersion' | head -1
 }

@@ -1,0 +1,98 @@
+name: weekly check
+
+# 项目清单来自仓库目录本身：新增/删除一个镜像目录，这里不用改。
+# 发现上游漂移或构建连续失败时，写进 job summary 并开一个 GitHub issue，
+# 让“构建一直红着”变成有归属、能关闭的待办，而不是沉在 Actions 历史里。
+on:
+  schedule:
+  - cron: '0 1 * * 1'
+  workflow_dispatch:
+    inputs:
+      lookback:
+        description: 回看最近几轮 scheduled 构建
+        required: false
+        default: '3'
+      only:
+        description: 只检查这些项目（空格分隔，留空=全部）
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+concurrency:
+  group: weekly-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: run report
+      id: report
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set +e
+        args=(--repo "${{ github.repository }}" --lookback "${{ inputs.lookback || '3' }}")
+        for name in ${{ inputs.only }}; do args+=(--only "$name"); done
+        python3 .github/scripts/report.py "${args[@]}" > report.md
+        code=$?
+        set -e
+        # 脚本自己崩了也要留一份可读的现场，否则这一步会让 issue 静默不出现。
+        if [ ! -s report.md ]; then
+          {
+            echo '## docker-images 周检 — 检查脚本失败'
+            echo
+            echo '`report.py` 没有产出报告，通常是脚本或依赖本身坏了。'
+            echo '本地复现：`python3 .github/scripts/report.py`'
+          } > report.md
+          code=2
+        fi
+        cat report.md >> "$GITHUB_STEP_SUMMARY"
+        echo "exit_code=${code}" >> "$GITHUB_OUTPUT"
+        {
+          echo 'report<<REPORT_EOF'
+          cat report.md
+          echo 'REPORT_EOF'
+        } >> "$GITHUB_OUTPUT"
+        # 2 = 检查本身失败（拉不到上游、清单矛盾），这才是要修的流程问题；
+        # 1 = 有发现，走 issue 流程，不让 Actions 长期挂红。
+        if [ "$code" = "2" ]; then
+          echo "::error::周检自身失败，见 job summary"
+          exit 2
+        fi
+        if [ "$code" = "1" ]; then
+          echo "::warning::周检发现待跟进项，已整理进 issue"
+        fi
+
+    - name: upsert issue
+      if: always() && steps.report.outputs.report != ''
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        REPORT: ${{ steps.report.outputs.report }}
+        EXIT_CODE: ${{ steps.report.outputs.exit_code }}
+      run: |
+        set -euo pipefail
+        title='[周检] 上游漂移与构建健康'
+        existing=$(gh issue list --state open --label weekly-check --limit 1 \
+          --json number --jq '.[0].number // empty')
+        if [ "$EXIT_CODE" = "0" ]; then
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$REPORT"
+            gh issue close "$existing" --reason completed
+          fi
+          echo "全部正常，无需开单" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+        if [ -z "$existing" ]; then
+          gh label create weekly-check --color BFD4F2 \
+            --description "自动化周检开出的待办" >/dev/null 2>&1 || true
+          gh issue create --title "$title" --label weekly-check --body "$REPORT"
+        else
+          gh issue comment "$existing" --body "$REPORT"
+        fi

@@ -1,0 +1,6 @@
+{
+  "repo": "hsliuping/TradingAgents-CN",
+  "branch": "main",
+  "dockerfile": null,
+  "note": "上游不提供 Dockerfile，本项目 Dockerfile 为本仓库自建"
+}

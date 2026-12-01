@@ -1,0 +1,5 @@
+{
+  "repo": null,
+  "dockerfile": null,
+  "note": "直接使用预构建镜像 ghcr.io/home-assistant/home-assistant，无上游 Dockerfile"
+}
