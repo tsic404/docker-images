@@ -63,21 +63,10 @@ def recent_runs(gh: GitHub, repo: str, workflow: str, limit: int, branch: str = 
 
 def job_log_excerpt(gh: GitHub, repo: str, job_id: int) -> list[str]:
     """拉取 job 日志（zip），返回若干条错误行。失败时返回占位说明。"""
-    url = f"https://api.github.com/repos/{repo}/actions/jobs/{job_id}/logs"
-    raw = _download(gh, url)
+    raw = _download(gh, f"https://api.github.com/repos/{repo}/actions/jobs/{job_id}/logs")
     if isinstance(raw, str):
         return [raw]
-
-    try:
-        archive = zipfile.ZipFile(io.BytesIO(raw))
-    except zipfile.BadZipFile:
-        # 有的代理会直接返回文本日志
-        text = raw.decode("utf-8", errors="replace")
-    else:
-        chunks = []
-        for name in archive.namelist():
-            chunks.append(archive.read(name).decode("utf-8", errors="replace"))
-        text = "\n".join(chunks)
+    text = _decode_logs(raw)
 
     hits: list[str] = []
     for line in text.splitlines():
@@ -91,6 +80,52 @@ def job_log_excerpt(gh: GitHub, repo: str, job_id: int) -> list[str]:
         if len(hits) >= MAX_LOG_LINES:
             break
     return hits
+
+
+def _decode_logs(raw: bytes) -> str:
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile:
+        # 有的代理会直接返回文本日志
+        return raw.decode("utf-8", errors="replace")
+    return "\n".join(
+        archive.read(name).decode("utf-8", errors="replace") for name in archive.namelist()
+    )
+
+
+def run_image(gh: GitHub, repo: str, run: dict, cache: dict | None = None) -> str | None:
+    """确定一次 image-build 运行构建的是哪个镜像。
+
+    新运行的 run-name 是 `image build <project>`；此前创建的老运行没有这段
+    信息，只能从日志里找 `case-string-case-action` 的 `string:` 输入。
+    """
+    title = run.get("display_title") or ""
+    parts = title.split(" ")
+    if len(parts) >= 3 and parts[0] == "image" and parts[1] == "build":
+        return parts[-1]
+    cache = cache if cache is not None else {}
+    run_id = run.get("id")
+    if run_id in cache:
+        return cache[run_id]
+    jobs = github_get(gh, f"/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")
+    name = None
+    for job in jobs.get("jobs", []):
+        if job.get("conclusion") != "success" or not job.get("id"):
+            continue
+        raw = _download(gh, f"https://api.github.com/repos/{repo}/actions/jobs/{job['id']}/logs")
+        if isinstance(raw, str):
+            continue
+        for line in _decode_logs(raw).splitlines():
+            # 日志行形如 `build\tRun ...\t2026-…Z   string: trimmusic`，
+            # 前面还有 job/step/时间戳，不能按行首匹配。
+            match = re.search(r"(?:^|\s)string:\s*(\S+)\s*$", ANSI_RE.sub("", line))
+            if match:
+                name = match.group(1)
+                break
+        if name:
+            break
+    cache[run_id] = name
+    return name
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -278,13 +313,13 @@ def manual_success(
             and run.get("conclusion") == "success"
         ]
 
-    # run-name 是 `image build <project>`；没有这段信息的老运行无法判定属于
-    # 哪个项目，宁可不认，也不能把别的项目的成功算到它头上。
+    # run-name 是 `image build <project>`；没有这段信息的老运行从日志里认，
+    # 认不出来就不认，绝不能把别的项目的成功算到它头上。
+    names: dict = {}
     for run in cache["runs"]:
         if (run.get("created_at") or "") <= after:
             continue
-        title = run.get("display_title") or ""
-        if title.split(" ")[-1] != project:
+        if run_image(gh, repo, run, names) != project:
             continue
         return {
             "run_id": run["id"],

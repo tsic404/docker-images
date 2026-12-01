@@ -138,9 +138,12 @@ def render(args, upstream, ci, today):
             ci_mark, streak = "—", "-"
         else:
             entry = ci_projects[name]
-            ci_mark = {"ok": "✅", "failing": "❌", "not-scheduled": "⚠️"}[entry["status"]]
-            if entry["status"] == "verified":
-                ci_mark = "🧪"
+            ci_mark = {
+                "ok": "✅",
+                "failing": "❌",
+                "verified": "🧪",
+                "not-scheduled": "⚠️",
+            }[entry["status"]]
             streak = (
                 entry.get("consecutive_failures", 0)
                 if entry["status"] in {"failing", "verified"}

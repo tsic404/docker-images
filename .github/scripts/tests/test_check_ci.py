@@ -36,6 +36,9 @@ class FakeGitHub:
             return {"workflow_runs": self.runs}
         if "/commits?" in path:
             return self.commits.get(path.split("path=")[1].split("&")[0], [])
+        if "/jobs?" in path:
+            run_id = int(path.split("/runs/")[1].split("/")[0])
+            return {"jobs": self.jobs.get(run_id, [])}
         run_id = int(path.split("/runs/")[1].split("/")[0])
         return {"jobs": self.jobs.get(run_id, [])}
 
