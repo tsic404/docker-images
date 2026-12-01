@@ -1,4 +1,7 @@
 name: image build
+# 运行名带上镜像名：否则 API 里一堆同名 workflow_dispatch 运行无法区分，
+# 周检就没法确认「某个项目修完之后有没有被手动重建验证过」。
+run-name: image build ${{ inputs.DOCKER_IMAGE }}
 on:
   workflow_call:
     inputs:

@@ -67,6 +67,11 @@ def summarize(upstream, ci):
             for name, entry in ci.get("projects", {}).items()
             if entry["status"] == "failing"
         ]
+        verified = [
+            (name, entry)
+            for name, entry in ci.get("projects", {}).items()
+            if entry["status"] == "verified"
+        ]
         missing = [
             name
             for name, entry in ci.get("projects", {}).items()
@@ -77,16 +82,19 @@ def summarize(upstream, ci):
             for entry in ci.get("workflows", [])
             if entry["status"] not in {"ok", "running"} and not entry.get("attributed")
         ]
-    return drift, upstream_errors, failing, missing, workflows_bad
+    else:
+        verified = []
+    return drift, upstream_errors, failing, missing, workflows_bad, verified
 
 
 def render(args, upstream, ci, today):
-    drift, upstream_errors, failing, missing, workflows_bad = summarize(upstream, ci)
+    drift, upstream_errors, failing, missing, workflows_bad, verified = summarize(upstream, ci)
     lines = [f"## docker-images 周检 — {today}", ""]
 
     counts = {
         "上游漂移": len(drift),
         "构建失败": len(failing),
+        "已修复待复核": len(verified),
         "工作流异常": len(workflows_bad),
         "上游检查失败": len(upstream_errors),
         "未排进矩阵": len(missing),
@@ -131,7 +139,13 @@ def render(args, upstream, ci, today):
         else:
             entry = ci_projects[name]
             ci_mark = {"ok": "✅", "failing": "❌", "not-scheduled": "⚠️"}[entry["status"]]
-            streak = entry.get("consecutive_failures", 0) if entry["status"] == "failing" else "-"
+            if entry["status"] == "verified":
+                ci_mark = "🧪"
+            streak = (
+                entry.get("consecutive_failures", 0)
+                if entry["status"] in {"failing", "verified"}
+                else "-"
+            )
         lines.append(f"| {name} | {up_mark} | {ci_mark} | {streak} |")
 
     if drift or upstream_errors:
@@ -167,6 +181,16 @@ def render(args, upstream, ci, today):
                     f"- 该目录在失败后有提交 `{fix['sha']}`（{fix['message']}），"
                     "改动要到下一轮定时构建才会被验证；如已手动强制重建成功，可直接关闭本项。"
                 )
+
+    if verified:
+        lines += ["", "### 已修复，待下一轮定时构建复核"]
+        for name, entry in verified:
+            fixed = entry.get("fixed_by") or {}
+            run = entry.get("verified_by") or {}
+            lines.append(
+                f"**{name}** — 🧪 定时构建最后一次失败后已修复并手动重建通过"
+                f"（`{fixed.get('sha')}` {fixed.get('message')}；验证运行 {run.get('url')}）"
+            )
 
     if missing:
         lines += ["", "### 未排进构建矩阵"]
@@ -214,7 +238,7 @@ def main():
     else:
         print(render(args, upstream, ci, today))
 
-    drift, upstream_errors, failing, missing, workflows_bad = summarize(upstream, ci)
+    drift, upstream_errors, failing, missing, workflows_bad, verified = summarize(upstream, ci)
     if upstream_errors:
         return 2
     if (

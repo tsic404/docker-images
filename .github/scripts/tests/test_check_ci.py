@@ -23,12 +23,15 @@ def iso(days_ago: float) -> str:
 class FakeGitHub:
     token = None
 
-    def __init__(self, runs, jobs, commits=None):
+    def __init__(self, runs, jobs, commits=None, dispatches=None):
         self.runs = runs
         self.jobs = jobs
         self.commits = commits or {}
+        self.dispatches = dispatches or []
 
     def json(self, path):
+        if "/actions/workflows/image-build.yaml/runs" in path:
+            return {"workflow_runs": self.dispatches}
         if "workflows" in path:
             return {"workflow_runs": self.runs}
         if "/commits?" in path:
@@ -49,8 +52,8 @@ def job(name, conclusion, steps=None, job_id=1):
 
 
 class CollectTests(unittest.TestCase):
-    def collect(self, runs, jobs, projects=None, with_logs=False, commits=None):
-        gh = FakeGitHub(runs, jobs, commits)
+    def collect(self, runs, jobs, projects=None, with_logs=False, commits=None, dispatches=None):
+        gh = FakeGitHub(runs, jobs, commits, dispatches)
         return check_ci.collect(gh, "a/b", projects or ["alpha"], 3, with_logs)
 
     def test_pass_is_ok(self):
@@ -132,6 +135,81 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(entry["fix_commit"]["sha"], "abcdef1")
         text = check_ci.render(result, "2026-12-01")
         self.assertIn("失败后有提交", text)
+
+    def test_manual_rebuild_success_marks_verified(self):
+        runs = [{"id": 1, "event": "schedule", "created_at": iso(3), "conclusion": "failure", "html_url": "u"}]
+        commits = {
+            "alpha/": [
+                {
+                    "sha": "abcdef1234567890",
+                    "commit": {"message": "fix(alpha): 补依赖", "committer": {"date": iso(2)}},
+                }
+            ]
+        }
+        dispatches = [
+            {
+                "id": 9,
+                "status": "completed",
+                "conclusion": "success",
+                "created_at": iso(1),
+                "head_sha": "abcdef1234567890",
+                "html_url": "https://example/run/9",
+                "display_title": "image build alpha",
+            }
+        ]
+        jobs = {1: [job("alpha", "failure", ["Publish to Registry"])], 9: [job("alpha", "success", job_id=9)]}
+        entry = self.collect(runs, jobs, commits=commits, dispatches=dispatches)["projects"]["alpha"]
+        self.assertEqual(entry["status"], "verified")
+        self.assertEqual(entry["verified_by"]["run_id"], 9)
+        text = check_ci.render(self.collect(runs, jobs, commits=commits, dispatches=dispatches), "2026-12-01")
+        self.assertIn("已修复，待下一轮定时构建复核", text)
+        self.assertNotIn("### 需处理", text)
+
+    def test_bot_version_commit_is_not_a_fix(self):
+        runs = [{"id": 1, "event": "schedule", "created_at": iso(3), "conclusion": "failure", "html_url": "u"}]
+        commits = {
+            "alpha/": [
+                {
+                    "sha": "deadbeef00",
+                    "author": {"login": "github-actions[bot]"},
+                    "commit": {
+                        "message": "Update version for alpha to 1.2.3",
+                        "author": {"name": "github-actions[bot]"},
+                        "committer": {"date": iso(2)},
+                    },
+                }
+            ]
+        }
+        entry = self.collect(runs, {1: [job("alpha", "failure", ["x"])]}, commits=commits)["projects"]["alpha"]
+        self.assertEqual(entry["status"], "failing")
+        self.assertIsNone(entry.get("fix_commit"))
+
+    def test_manual_rebuild_of_another_image_is_not_evidence(self):
+        runs = [{"id": 1, "event": "schedule", "created_at": iso(3), "conclusion": "failure", "html_url": "u"}]
+        commits = {
+            "alpha/": [
+                {
+                    "sha": "abcdef1234567890",
+                    "commit": {"message": "fix", "committer": {"date": iso(2)}},
+                }
+            ]
+        }
+        dispatches = [
+            {
+                "id": 9,
+                "status": "completed",
+                "conclusion": "success",
+                "created_at": iso(1),
+                "head_sha": "abcdef1234567890",
+                "html_url": "https://example/run/9",
+                "display_title": "image build beta",
+            }
+        ]
+        entry = self.collect(
+            runs, {1: [job("alpha", "failure", ["x"])]}, commits=commits, dispatches=dispatches
+        )["projects"]["alpha"]
+        self.assertEqual(entry["status"], "failing")
+        self.assertNotIn("verified_by", entry)
 
 
 class LogExcerptTests(unittest.TestCase):

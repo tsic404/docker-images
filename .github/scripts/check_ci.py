@@ -170,6 +170,7 @@ def collect(gh: GitHub, repo: str, projects: list[str], lookback: int, with_logs
                 mapping[match.group("name")] = job
         jobs_by_run[run["id"]] = mapping
 
+    dispatch_cache: dict = {}
     for name in projects:
         entry = {"project": name, "history": [], "consecutive_failures": 0, "status": "ok"}
         for run in runs:
@@ -206,9 +207,27 @@ def collect(gh: GitHub, repo: str, projects: list[str], lookback: int, with_logs
                 job = jobs_by_run[entry["latest"]["run_id"]].get(name) or {}
                 if job.get("id"):
                     entry["excerpt"] = job_log_excerpt(gh, repo, job["id"])
-            entry["fix_commit"] = commit_since(gh, repo, f"{name}/", entry["latest"])
+            fixed = commit_since(gh, repo, f"{name}/", entry["latest"])
+            verified = None
+            if fixed:
+                verified = manual_success(
+                    gh, repo, name, entry["latest"]["created_at"], dispatch_cache
+                )
+            if verified:
+                entry["status"] = "verified"
+                entry["fixed_by"] = fixed
+                entry["verified_by"] = verified
+            else:
+                entry["fix_commit"] = fixed
         result["projects"][name] = entry
     return result
+
+
+def is_bot_commit(commit: dict) -> bool:
+    """Actions 自己提交的版本记录不是修复，不能算作“已处理”。"""
+    author = (commit.get("author") or {}).get("login") or ""
+    name = (commit.get("commit", {}).get("author") or {}).get("name") or ""
+    return author.endswith("[bot]") or name.endswith("[bot]")
 
 
 def commit_since(gh: GitHub, repo: str, path: str, after: dict) -> dict | None:
@@ -222,17 +241,58 @@ def commit_since(gh: GitHub, repo: str, path: str, after: dict) -> dict | None:
         return None
     payload = github_get(
         gh,
-        f"/repos/{repo}/commits?path={path}&since={created}&per_page=1",
+        f"/repos/{repo}/commits?path={path}&since={created}&per_page=10",
     )
     commits = payload if isinstance(payload, list) else []
+    commits = [commit for commit in commits if not is_bot_commit(commit)]
     if not commits:
         return None
     commit = commits[0]
     return {
         "sha": (commit.get("sha") or "")[:7],
+        "full_sha": commit.get("sha") or "",
         "date": (commit.get("commit", {}).get("committer", {}) or {}).get("date"),
         "message": (commit.get("commit", {}).get("message") or "").splitlines()[0],
     }
+
+
+def manual_success(
+    gh: GitHub, repo: str, project: str, after: str, cache: dict | None = None
+) -> dict | None:
+    """失败之后有没有该镜像的手动重建成功——有就说明已经修好并验证过。
+
+    scheduled 构建 3 天一轮，手动 `workflow_dispatch` 是修完之后立刻验证的
+    主要手段；不认这条证据，报告会一直把已修好的项目报成红的。
+    """
+    cache = cache if cache is not None else {}
+    if "runs" not in cache:
+        payload = github_get(
+            gh,
+            f"/repos/{repo}/actions/workflows/image-build.yaml/runs"
+            "?event=workflow_dispatch&branch=master&per_page=30",
+        )
+        cache["runs"] = [
+            run
+            for run in payload.get("workflow_runs", [])
+            if run.get("status") == "completed"
+            and run.get("conclusion") == "success"
+        ]
+
+    # run-name 是 `image build <project>`；没有这段信息的老运行无法判定属于
+    # 哪个项目，宁可不认，也不能把别的项目的成功算到它头上。
+    for run in cache["runs"]:
+        if (run.get("created_at") or "") <= after:
+            continue
+        title = run.get("display_title") or ""
+        if title.split(" ")[-1] != project:
+            continue
+        return {
+            "run_id": run["id"],
+            "url": run.get("html_url"),
+            "created_at": run.get("created_at"),
+            "sha": (run.get("head_sha") or "")[:7],
+        }
+    return None
 
 
 def collect_workflows(
@@ -400,11 +460,19 @@ def render(result: dict, today: str) -> str:
     ]
     for name, entry in result["projects"].items():
         status = entry["status"]
-        mark = {"ok": "✅", "failing": "❌", "not-scheduled": "⚠️"}[status]
+        mark = {
+            "ok": "✅",
+            "failing": "❌",
+            "verified": "🧪",
+            "not-scheduled": "⚠️",
+        }[status]
         latest = entry.get("latest") or {}
         steps = "、".join(latest.get("failed_steps") or []) or "-"
         streak = entry.get("consecutive_failures", 0)
-        lines.append(f"| {name} | {mark} | {streak if status == 'failing' else '-'} | {steps} |")
+        lines.append(
+            f"| {name} | {mark} | {streak if status in {'failing', 'verified'} else '-'} | "
+            f"{steps if status != 'verified' else '已手动重建通过'} |"
+        )
 
     failing = {k: v for k, v in result["projects"].items() if v["status"] == "failing"}
     if failing:
@@ -424,6 +492,17 @@ def render(result: dict, today: str) -> str:
                     f"- 该目录在失败后有提交 `{fix['sha']}`（{fix['message']}），"
                     "改动要到下一轮定时构建才会被验证；如已手动强制重建成功，可直接关闭本项。"
                 )
+
+    verified = {k: v for k, v in result["projects"].items() if v["status"] == "verified"}
+    if verified:
+        lines += ["", "### 已修复，待下一轮定时构建复核"]
+        for name, entry in verified.items():
+            fixed = entry.get("fixed_by") or {}
+            run = entry.get("verified_by") or {}
+            lines.append(
+                f"**{name}** — 🧪 定时构建最后一次失败后已修复并手动重建通过"
+                f"（`{fixed.get('sha')}` {fixed.get('message')}；验证运行 {run.get('url')}）"
+            )
 
     missing = [k for k, v in result["projects"].items() if v["status"] == "not-scheduled"]
     if missing:
@@ -473,12 +552,17 @@ def main():
     else:
         print(render(result, today))
 
-    failing = any(entry["status"] != "ok" for entry in result["projects"].values())
+    # verified = 定时构建的最后一次失败之后已修复、且手动重建跑绿，属于已处理；
+    # 只有下一次定时构建仍然失败时才会重新算成 failing。
+    unmet = any(
+        entry["status"] in {"failing", "not-scheduled"}
+        for entry in result["projects"].values()
+    )
     workflow_bad = any(
         entry["status"] not in {"ok", "running"} and not entry.get("attributed")
         for entry in result["workflows"]
     )
-    return 1 if failing or workflow_bad or "error" in result or "workflow_error" in result else 0
+    return 1 if unmet or workflow_bad or "error" in result or "workflow_error" in result else 0
 
 
 if __name__ == "__main__":
