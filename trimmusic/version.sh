@@ -12,7 +12,7 @@ source "${SCRIPT_DIR}/../.functions/utils.sh"
 # 应用中心要求 authx 签名，签名细节统一放在 .functions/fnos.sh
 source "${SCRIPT_DIR}/../.functions/fnos.sh"
 
-LAST_VERSION=1.0.10
+LAST_VERSION=1.1.19
 APP_ID=333
 APP_NAME="trim.music"
 
