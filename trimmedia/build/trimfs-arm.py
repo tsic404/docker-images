@@ -25,9 +25,9 @@ import tempfile
 import urllib.request
 
 ARM_PAGE = "https://www.fnnas.com/download-arm"
-# download.liveupdate.fnnas.com 有防盗链（403），thunder 镜像同路径可用
+# 下载页给的 origin（download/iso.liveupdate.fnnas.com）有防盗链（403），thunder 镜像同路径可用
 MIRROR_HOST = "http://thunder.liveupdate.fnnas.com:8080/"
-ORIGIN_HOST = "https://download.liveupdate.fnnas.com/"
+ARM_URL_RE = re.compile(r"https?://[^\"'<> ]+/arm/image/[^\"'<> ]+\.img\.gz")
 CHUNK = 1 << 20
 
 
@@ -40,19 +40,22 @@ def http_open(url, off=None, length=None, timeout=1800):
 
 
 def to_mirror(url):
-    """官方下载域名有防盗链，换成同路径的 thunder 镜像。"""
-    return url.replace(ORIGIN_HOST, MIRROR_HOST)
+    """官方下载域名有防盗链，换成同路径的 thunder 镜像。
+
+    上游会换域名（download. → iso.），所以只替换 scheme+host，路径原样保留。
+    """
+    return re.sub(r"^https?://[^/]+/", MIRROR_HOST, url)
 
 
 def discover(device):
     with http_open(ARM_PAGE) as r:
         html = r.read().decode("utf-8", "replace")
-    urls = re.findall(r"https://download\.liveupdate\.fnnas\.com/arm/image/[^\"'<> ]+\.img\.gz", html)
+    urls = ARM_URL_RE.findall(html)
     if not urls:
         raise SystemExit("下载页里没找到 ARM 镜像：%s" % ARM_PAGE)
-    pick = next((u for u in urls if "/%s/" % device in u), None)
+    pick = next((u for u in urls if u.split("/image/")[-1].split("/")[1:2] == [device]), None)
     if pick is None:
-        names = sorted({u.split("/")[5] for u in urls if u.count("/") > 5})
+        names = sorted({u.split("/image/")[-1].split("/")[1] for u in urls})
         raise SystemExit("没有 %s 的镜像；可选：%s" % (device, " ".join(names)))
     return pick
 
