@@ -5,10 +5,19 @@ on:
       DOCKER_IMAGE:
         type: string
         required: true
+      FORCE:
+        description: 版本未变也强制重建（验证 Dockerfile 改动时用）
+        type: boolean
+        required: false
+        default: false
   workflow_dispatch:
     inputs:
       DOCKER_IMAGE:
         required: true
+      FORCE:
+        description: 版本未变也强制重建（改完 Dockerfile 想立刻验证时用）
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -57,8 +66,13 @@ jobs:
         img=${{ inputs.DOCKER_IMAGE }}
         current_version="${{ steps.version.outputs.current_version }}"
         last_version="${{ steps.version.outputs.last_version }}"
+        force="${{ inputs.FORCE }}"
 
-        if [ -z "$current_version" ] || [ "$current_version" != "$last_version" ]; then
+        if [ "$force" = "true" ]; then
+          # 强制重建仍用当前版本号，避免把同一次改动的版本记录跳过去。
+          echo "should_build=true" >> $GITHUB_OUTPUT
+          echo "Forced rebuild: ${current_version}"
+        elif [ -z "$current_version" ] || [ "$current_version" != "$last_version" ]; then
           echo "should_build=true" >> $GITHUB_OUTPUT
           echo "New version detected: ${current_version} (was ${last_version})"
         else
@@ -93,6 +107,11 @@ jobs:
         git config user.name 'github-actions[bot]'
         git config user.email 'github-actions[bot]@users.noreply.github.com'
         sed -i "s|^LAST_VERSION=.*|LAST_VERSION=${{ steps.version.outputs.current_version }}|" "${{ inputs.DOCKER_IMAGE }}/version.sh"
+        # 强制重建时版本号往往没变，sed 不会产生改动，直接 commit 会失败。
+        if git diff --quiet -- "${{ inputs.DOCKER_IMAGE }}/version.sh"; then
+          echo "版本记录无变化，跳过提交"
+          exit 0
+        fi
         git add "${{ inputs.DOCKER_IMAGE }}/version.sh"
         git commit -m "Update version for ${{ inputs.DOCKER_IMAGE }} to ${{ steps.version.outputs.current_version }}"
         git pull --rebase && git push

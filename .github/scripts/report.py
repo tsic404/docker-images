@@ -45,6 +45,13 @@ def build_report(args):
         ci = check_ci.collect(
             gh, args.repo, names, max(1, args.lookback), with_logs=not args.no_logs
         )
+        try:
+            ci["workflows"] = check_ci.collect_workflows(
+                gh, args.repo, "master", with_logs=not args.no_logs, projects=names
+            )["workflows"]
+        except Exception as exc:  # noqa: BLE001
+            ci["workflows"] = []
+            ci["workflow_error"] = str(exc)
     return upstream, ci
 
 
@@ -53,6 +60,7 @@ def summarize(upstream, ci):
     upstream_errors = [item for item in upstream["projects"] if item["status"] == "error"]
     failing = []
     missing = []
+    workflows_bad = []
     if ci:
         failing = [
             (name, entry)
@@ -64,16 +72,22 @@ def summarize(upstream, ci):
             for name, entry in ci.get("projects", {}).items()
             if entry["status"] == "not-scheduled"
         ]
-    return drift, upstream_errors, failing, missing
+        workflows_bad = [
+            entry
+            for entry in ci.get("workflows", [])
+            if entry["status"] not in {"ok", "running"} and not entry.get("attributed")
+        ]
+    return drift, upstream_errors, failing, missing, workflows_bad
 
 
 def render(args, upstream, ci, today):
-    drift, upstream_errors, failing, missing = summarize(upstream, ci)
+    drift, upstream_errors, failing, missing, workflows_bad = summarize(upstream, ci)
     lines = [f"## docker-images 周检 — {today}", ""]
 
     counts = {
         "上游漂移": len(drift),
         "构建失败": len(failing),
+        "工作流异常": len(workflows_bad),
         "上游检查失败": len(upstream_errors),
         "未排进矩阵": len(missing),
     }
@@ -89,6 +103,9 @@ def render(args, upstream, ci, today):
     if ci and ci.get("error"):
         lines.append("")
         lines.append(f"⚠️ {ci['error']}")
+    if ci and ci.get("workflow_error"):
+        lines.append("")
+        lines.append(f"⚠️ 工作流级检查失败（不影响镜像级结论）：{ci['workflow_error']}")
     lines.append("")
     lines.append("### 概览")
     lines.append("| 项目 | 上游 | 构建 | 连续失败 |")
@@ -149,6 +166,9 @@ def render(args, upstream, ci, today):
         lines += ["", "### 未排进构建矩阵"]
         lines.append("、".join(missing) + " — 最近几轮的 matrix 里没有这些目录。")
 
+    if ci:
+        lines += check_ci.workflow_section({"workflows": ci.get("workflows") or []})
+
     skipped = [item for item in upstream["projects"] if item["status"] == "skipped"]
     if skipped:
         lines += ["", "### 不参与上游对比"]
@@ -188,10 +208,16 @@ def main():
     else:
         print(render(args, upstream, ci, today))
 
-    drift, upstream_errors, failing, missing = summarize(upstream, ci)
+    drift, upstream_errors, failing, missing, workflows_bad = summarize(upstream, ci)
     if upstream_errors:
         return 2
-    if drift or failing or missing or (ci and (ci.get("stale") or ci.get("error"))):
+    if (
+        drift
+        or failing
+        or missing
+        or workflows_bad
+        or (ci and (ci.get("stale") or ci.get("error") or ci.get("workflow_error")))
+    ):
         return 1
     return 0
 

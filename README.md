@@ -39,10 +39,18 @@ python3 .github/scripts/report.py              # 两者合并成一份周检报�
 
 | 工作流 | 作用 |
 |--------|------|
-| `image-build.yaml` | 单个镜像构建（被下面两个调用） |
+| `image-build.yaml` | 单个镜像构建（被下面两个调用）；`workflow_dispatch` 可带 `FORCE=true` 在版本未变时强制重建，用来验证 Dockerfile 改动 |
 | `images-build.yaml` | 每 3 天一次，按目录枚举全部镜像并行构建 |
 | `weekly-check.yaml` | 每周一检查上游漂移 + 最近 3 轮构建健康，写 job summary 并开/更新 `weekly-check` issue；全部正常时自动关闭该 issue |
 | `scripts-test.yaml` | 改动脚本时跑不联网的单元测试 |
 
 `weekly-check` 开了 issue 才说明有东西要修；构建"红着没人管"会在这里变成
 一条持续更新的待办，而不是沉在 Actions 历史里。
+
+健康检查分两层，都按仓库现状枚举，不维护清单：
+
+- **镜像级**：最近 N 轮 scheduled 构建里每个镜像的 job，报连续失败轮数、失败步骤、日志摘要；
+  以及"目录存在但没被排进矩阵"（说明发现逻辑坏了）。
+- **工作流级**：所有 workflow 的启用状态与最近一次运行。覆盖镜像级看不到的
+  "workflow 自己红了 / 被禁用 / 从没跑过"。失败 job 都能归到某个镜像时，
+  只算镜像级问题，不重复计数。

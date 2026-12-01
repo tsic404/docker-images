@@ -29,6 +29,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from docker_images import GitHub, discover, repo_root  # noqa: E402
 
 WORKFLOW_FILE = "images-build.yaml"
+# Dependabot 的依赖图工作流由 GitHub 托管，失败与镜像无关，不计入健康检查。
+LIBRARY_WORKFLOWS = {"dynamic/dependabot/update-graph"}
 ERROR_RE = re.compile(
     r"(##\[error\]|ERROR:|error:|npm error|ERROR \[|failed to solve|"
     r"did not complete successfully|invalid sign|Cannot find module|"
@@ -42,6 +44,7 @@ MAX_LOG_LINES = 6
 MAX_LOG_BYTES = 8 * 1024 * 1024
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 STALE_AFTER_DAYS = 10
+BUILD_JOB_RE = re.compile(r"build \((?P<name>.+?)\) / ")
 
 
 def github_get(gh: GitHub, path: str):
@@ -162,7 +165,7 @@ def collect(gh: GitHub, repo: str, projects: list[str], lookback: int, with_logs
         jobs = github_get(gh, f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")
         mapping: dict[str, dict] = {}
         for job in jobs.get("jobs", []):
-            match = re.match(r"build \((?P<name>.+?)\) / ", job.get("name", ""))
+            match = BUILD_JOB_RE.match(job.get("name", ""))
             if match:
                 mapping[match.group("name")] = job
         jobs_by_run[run["id"]] = mapping
@@ -205,6 +208,143 @@ def collect(gh: GitHub, repo: str, projects: list[str], lookback: int, with_logs
                     entry["excerpt"] = job_log_excerpt(gh, repo, job["id"])
         result["projects"][name] = entry
     return result
+
+
+def collect_workflows(
+    gh: GitHub,
+    repo: str,
+    branch: str = "master",
+    with_logs: bool = True,
+    projects: list[str] | None = None,
+):
+    """工作流级健康检查：镜像迭代之外，workflow 自己红了/被禁用也要有人管。
+
+    镜像级检查只看 scheduled「build all images」里的 job，覆盖不到
+    「某个 workflow 整体失败」「workflow 被禁用」「新加的 workflow 从没跑过」
+    这类问题——它们同样会让自动化悄悄失效。
+    """
+    payload = github_get(gh, f"/repos/{repo}/actions/workflows?per_page=100")
+    entries = []
+    for workflow in payload.get("workflows", []):
+        path = workflow.get("path", "")
+        if path in LIBRARY_WORKFLOWS:
+            continue
+        entry = {
+            "name": workflow.get("name") or path,
+            "path": path,
+            "state": workflow.get("state"),
+            "status": "ok",
+        }
+        if entry["state"] != "active":
+            entry["status"] = "disabled"
+            entries.append(entry)
+            continue
+        runs = github_get(
+            gh,
+            f"/repos/{repo}/actions/workflows/{path.rsplit('/', 1)[-1]}/runs"
+            f"?branch={branch}&per_page=1",
+        ).get("workflow_runs", [])
+        if not runs:
+            entry["status"] = "never-run"
+            entries.append(entry)
+            continue
+        run = runs[0]
+        entry["latest"] = {
+            "id": run["id"],
+            "conclusion": run.get("conclusion"),
+            "event": run.get("event"),
+            "created_at": run.get("created_at"),
+            "url": run.get("html_url"),
+        }
+        if run.get("status") != "completed":
+            entry["status"] = "running"
+            entries.append(entry)
+            continue
+        if run.get("conclusion") == "failure":
+            entry["status"] = "failing"
+            jobs = github_get(gh, f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")
+            failed = [
+                job
+                for job in jobs.get("jobs", [])
+                if job.get("conclusion") == "failure"
+            ]
+            entry["failed_jobs"] = [
+                {
+                    "name": job.get("name"),
+                    "url": job.get("html_url"),
+                    "steps": [
+                        step.get("name")
+                        for step in job.get("steps", [])
+                        if step.get("conclusion") == "failure"
+                    ],
+                }
+                for job in failed
+            ]
+            known = set(projects or [])
+            owners = {
+                match.group("name")
+                for job in failed
+                if (match := BUILD_JOB_RE.match(job.get("name") or ""))
+            }
+            # 项目级 job 红了，镜像表格里已经逐条列出；工作流级只在
+            # 「失败点不属于任何一个项目」时才是新增信息（比如 list_all、
+            # 上传报告、开 issue 这些步骤挂了）。
+            entry["attributed"] = bool(owners) and owners <= known
+            if with_logs and failed:
+                entry["excerpt"] = job_log_excerpt(gh, repo, failed[0].get("id"))
+        entries.append(entry)
+    return {"workflows": entries}
+
+
+WORKFLOW_MARKS = {
+    "ok": "✅",
+    "failing": "❌",
+    "disabled": "🚫",
+    "never-run": "⚠️",
+    "running": "⏳",
+}
+
+
+def workflow_section(result: dict) -> list[str]:
+    """把工作流级检查渲染成 Markdown 片段；无异常时只留一行。"""
+    workflows = result.get("workflows") or []
+    if not workflows:
+        return []
+    abnormal = [
+        w
+        for w in workflows
+        if w["status"] not in {"ok", "running"} and not w.get("attributed")
+    ]
+    if not abnormal:
+        if any(w["status"] == "running" for w in workflows):
+            return []
+        attributed = [w for w in workflows if w.get("attributed")]
+        if attributed:
+            names = "、".join(f"`{w['path']}`" for w in attributed)
+            return ["", f"工作流：{names} 的失败均来自上表已列出的项目，没有独立的工作流故障。"]
+        return ["", f"工作流：{len(workflows)} 个全部正常（最近的运行均成功）。"]
+
+    lines = ["", "### 工作流需处理", "| 工作流 | 状态 | 最近一次 |", "|--------|------|---------|"]
+    for item in abnormal:
+        latest = item.get("latest") or {}
+        when = latest.get("created_at") or "-"
+        lines.append(f"| `{item['path']}` | {WORKFLOW_MARKS[item['status']]} | {when} |")
+    for item in abnormal:
+        latest = item.get("latest") or {}
+        if item["status"] == "failing":
+            lines.append(f"**{item['name']}** — ❌ 最近一次运行失败")
+            if latest.get("url"):
+                lines.append(f"- 运行：{latest['url']}")
+            for job in item.get("failed_jobs") or []:
+                steps = "、".join(job.get("steps") or []) or "（未知）"
+                lines.append(f"- 作业 `{job.get('name')}` 失败步骤：{steps}")
+            for line in item.get("excerpt") or []:
+                lines.append(f"- 日志：`{line}`")
+        elif item["status"] == "disabled":
+            lines.append(f"**{item['name']}** — 🚫 工作流已被禁用，不会再自动运行。")
+        elif item["status"] == "never-run":
+            lines.append(f"**{item['name']}** — ⚠️ 从没有运行记录。")
+    return lines
 
 
 def render(result: dict, today: str) -> str:
@@ -258,6 +398,7 @@ def render(result: dict, today: str) -> str:
     if missing:
         lines += ["", "### 没有被排进矩阵"]
         lines.append("、".join(missing) + " — 最近几轮的 matrix 里没有这些项目。")
+    lines += workflow_section(result)
     return "\n".join(lines)
 
 
@@ -283,13 +424,16 @@ def main():
         names = [name for name in names if name in wanted]
 
     gh = GitHub()
-    result = collect(
-        gh,
-        args.repo,
-        names,
-        max(1, args.lookback),
-        with_logs=not args.no_logs,
-    )
+    with_logs = not args.no_logs
+    result = collect(gh, args.repo, names, max(1, args.lookback), with_logs)
+    try:
+        workflows = collect_workflows(gh, args.repo, args.branch, with_logs, names)
+    except Exception as exc:  # noqa: BLE001
+        # 工作流级检查是补充信息，接口异常不应该把镜像级结论也一起吞掉。
+        workflows = {"workflows": [], "workflow_error": str(exc)}
+    result["workflows"] = workflows["workflows"]
+    if workflows.get("workflow_error"):
+        result["workflow_error"] = workflows["workflow_error"]
     today = args.date or dt.date.today().isoformat()
     result["date"] = today
 
@@ -299,7 +443,11 @@ def main():
         print(render(result, today))
 
     failing = any(entry["status"] != "ok" for entry in result["projects"].values())
-    return 1 if failing or "error" in result else 0
+    workflow_bad = any(
+        entry["status"] not in {"ok", "running"} and not entry.get("attributed")
+        for entry in result["workflows"]
+    )
+    return 1 if failing or workflow_bad or "error" in result or "workflow_error" in result else 0
 
 
 if __name__ == "__main__":
