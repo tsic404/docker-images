@@ -11,8 +11,7 @@
 #   should_build=true|false
 #   build_reason=...
 #
-# 只有确认「云端版本更新」才输出新版本；查不到 / 回退时保持 last_version，
-# 避免把镜像打回旧版本（CI 是按 current != last 判断是否构建的）。
+# 只有确认「云端版本更新」才输出新版本；查询失败时退出非零，回退时保持 last_version。
 
 set -euo pipefail
 
@@ -23,14 +22,6 @@ source "${SCRIPT_DIR}/../.functions/fnos.sh"
 
 LAST_VERSION=0.9.8-1
 APP_NAME="trim.media"
-
-# 取某平台可见的 trim.media 版本；失败时输出空串
-query_app_version() {
-    local platform="$1" resp
-    resp=$(fnos_post "/app/list" "$platform") || return 1
-    echo "$resp" | jq -r --arg n "$APP_NAME" \
-        '.data.list[] | select(.appName == $n) | .lastVersion' | head -1
-}
 
 # 版本比较（GNU sort -V）：$1 > $2 返回 0
 version_gt() {
@@ -49,12 +40,12 @@ main() {
     log_info "检测 ${APP_NAME} 的新版本（当前记录：${LAST_VERSION}）"
 
     local v_x86 v_arm current
-    if ! v_x86=$(query_app_version x86) || [[ -z "$v_x86" ]]; then
+    if ! v_x86=$(fnos_app_version x86 "$APP_NAME"); then
         log_error "查询云端 x86 版本失败"
         emit "${LAST_VERSION}" false query_failed
         return 1
     fi
-    if ! v_arm=$(query_app_version arm) || [[ -z "$v_arm" ]]; then
+    if ! v_arm=$(fnos_app_version arm "$APP_NAME"); then
         log_error "查询云端 arm 版本失败"
         emit "${LAST_VERSION}" false query_failed
         return 1
@@ -67,13 +58,6 @@ main() {
         return 0
     fi
     current="$v_x86"
-
-    # 语义校验：MAJOR.MINOR.PATCH 或 MAJOR.MINOR.PATCH-REV
-    if [[ ! "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]]; then
-        log_error "云端返回了非预期的版本号：${current}"
-        emit "${LAST_VERSION}" false bad_version_format
-        return 1
-    fi
 
     if version_gt "$current" "$LAST_VERSION"; then
         log_success "发现新版本：${current}（原 ${LAST_VERSION}）"
