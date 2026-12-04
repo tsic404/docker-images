@@ -11,7 +11,7 @@ source "${SCRIPT_DIR}/../.functions/github.sh"
 source "${SCRIPT_DIR}/../.functions/version.sh"
 
 # Image specific configuration
-LAST_VERSION=v1.19.0_v159.0-beta.43
+LAST_VERSION=v1.19.0_v159.0-beta.44
 
 # camofox-browser project
 CAMOFOX_BROWSER_OWNER="jo-inc"
