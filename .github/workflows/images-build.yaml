@@ -30,10 +30,13 @@ jobs:
       id-token: write
     needs:
     - list_all
-    uses: tsic404/docker-images/.github/workflows/image-build.yaml@master
+    uses: ./.github/workflows/image-build.yaml
     strategy:
       fail-fast: false
       matrix:
         image: ${{ fromJson(needs.list_all.outputs.IMAGES) }}
     with:
         DOCKER_IMAGE: ${{ matrix.image }}
+    secrets:
+      FNOS_APIKEY: ${{ (matrix.image == 'trimmedia' || matrix.image == 'trimmusic') && secrets.FNOS_APIKEY || '' }}
+      FNOS_SECRET: ${{ (matrix.image == 'trimmedia' || matrix.image == 'trimmusic') && secrets.FNOS_SECRET || '' }}

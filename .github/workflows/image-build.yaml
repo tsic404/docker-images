@@ -13,6 +13,11 @@ on:
         type: boolean
         required: false
         default: false
+    secrets:
+      FNOS_APIKEY:
+        required: false
+      FNOS_SECRET:
+        required: false
   workflow_dispatch:
     inputs:
       DOCKER_IMAGE:
