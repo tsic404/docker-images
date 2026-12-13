@@ -21,7 +21,7 @@ source "${SCRIPT_DIR}/../.functions/utils.sh"
 # 应用中心要求 authx 签名，签名细节统一放在 .functions/fnos.sh
 source "${SCRIPT_DIR}/../.functions/fnos.sh"
 
-LAST_VERSION=0.9.8-1
+LAST_VERSION=0.9.9
 APP_NAME="trim.media"
 
 # 取某平台可见的 trim.media 版本；失败时输出空串
