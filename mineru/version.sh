@@ -11,7 +11,7 @@ source "${SCRIPT_DIR}/../.functions/github.sh"
 source "${SCRIPT_DIR}/../.functions/version.sh"
 
 # Image specific configuration
-LAST_VERSION=mineru-4.4.6-released
+LAST_VERSION=mineru-4.5.1-released
 OWNER="opendatalab"
 REPO="MinerU"
 DAYS_BEFORE=0
