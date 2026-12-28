@@ -7,7 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../.functions/github.sh"
 source "${SCRIPT_DIR}/../.functions/version.sh"
 
-LAST_VERSION=0
+LAST_VERSION=0.1.219
 OWNER="ranxianglei"
 REPO="billion-context"
 DAYS_BEFORE=3
