@@ -15,6 +15,10 @@ RUN npm install -g --no-audit --no-fund "billion-context@${VERSION}" \
 # 上游默认关闭容器内自更新，保证镜像版本与 VERSION 一致
 ENV ACP_AUTO_UPDATE=0
 
+# 不带 /bili/<url> 前缀的路径式请求（/v1/messages 等）转发到这里，
+# 客户端 baseURL 直接填代理地址即可；换上游用 -e ACP_UPSTREAM=...
+ENV ACP_UPSTREAM=https://api.anthropic.com
+
 EXPOSE 8787
 
 # 配置、数据、缓存、日志目录，沿用上游的持久化约定
